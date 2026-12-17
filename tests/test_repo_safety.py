@@ -65,6 +65,8 @@ class RepositorySafetyTests(unittest.TestCase):
             ])
         with self.assertRaisesRegex(ValueError, 'one nonempty root'):
             repository_archive_root([zipfile.ZipInfo('empty/')])
+        with self.assertRaisesRegex(ValueError, 'invalid member name'):
+            repository_archive_root([zipfile.ZipInfo('repo-main/.git/config')])
 
     def apply(self, changes):
         return self.functions['apply_all_changes'](str(self.repo), json.dumps(changes))

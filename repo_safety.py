@@ -36,6 +36,7 @@ def repository_archive_root(members):
         parts = (name[:-1] if member.is_dir() else name).split('/')
         if any(
             not part or part in {'.', '..'} or part != part.rstrip(' .')
+            or part.casefold() in {'.git', '.hg', '.svn'}
             or any(char in part for char in '\\:<>"|?*')
             or any(ord(char) < 32 for char in part)
             or is_windows_reserved(part)

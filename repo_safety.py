@@ -3,8 +3,10 @@
 import ntpath
 import os
 import re
+import stat
 import subprocess
 import tempfile
+from pathlib import PureWindowsPath
 
 
 PRIVATE_DIRS = {'.git', '.hg', '.svn', '.ssh', '.aws', '.azure', 'credentials', 'secrets'}
@@ -22,6 +24,36 @@ SECRET_PATTERNS = re.compile(
 ASSIGNED_SECRET = re.compile(
     r'''(?i)\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|secret(?:[_-]?key)?|password|token)\b["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{16,})["']'''
 )
+is_windows_reserved = getattr(ntpath, 'isreserved', lambda name: PureWindowsPath(name).is_reserved())
+
+
+def repository_archive_root(members):
+    """Validate ZIP members before extracting into a new staging directory."""
+    roots = set()
+    has_files = False
+    for member in members:
+        name = member.orig_filename
+        parts = (name[:-1] if member.is_dir() else name).split('/')
+        if any(
+            not part or part in {'.', '..'} or part != part.rstrip(' .')
+            or any(char in part for char in '\\:<>"|?*')
+            or any(ord(char) < 32 for char in part)
+            or is_windows_reserved(part)
+            for part in parts
+        ):
+            raise ValueError('The repository ZIP contains an invalid member name.')
+        file_type = stat.S_IFMT(member.external_attr >> 16)
+        if file_type not in {0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG}:
+            raise ValueError('The repository ZIP contains a link or special file.')
+        if not member.is_dir():
+            if len(parts) < 2:
+                raise ValueError('All repository files must be under one directory.')
+            has_files = True
+        roots.add(parts[0])
+
+    if len(roots) != 1 or not has_files:
+        raise ValueError('The repository ZIP must contain one nonempty root directory.')
+    return roots.pop()
 
 
 def resolve_repo_file(repo_path, relative_path):

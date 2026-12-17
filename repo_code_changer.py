@@ -1,13 +1,17 @@
 import os
 import json
 import io
+import tempfile
 import requests
 import zipfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from contextlib import contextmanager
 import openai
 import re
-from repo_safety import contains_credentials, is_private_path, prompt_files, resolve_repo_file
+from repo_safety import (
+    contains_credentials, is_private_path, prompt_files, repository_archive_root, resolve_repo_file,
+)
 
 # NEW: Import Anthropic
 import anthropic
@@ -94,30 +98,16 @@ def send_to_api():
         messagebox.showerror("Error", "No repository URL or path provided.")
         return
 
-    # Check if input is a URL or a folder and process it
-    if raw_path.startswith("http://") or raw_path.startswith("https://"):
-        try:
-            output_dir = os.path.join(os.getcwd(), "combined_output")
-            extracted_dir = os.path.join(output_dir, "extracted")
-            repo_path = download_github_repo(raw_path, extracted_dir)
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to download repository: {e}")
-            return
-    elif os.path.isdir(raw_path):
-        repo_path = raw_path
-    else:
-        messagebox.showerror("Error", f"Invalid path or URL: {raw_path}")
-        return
-
     # Process the repository to combine code
     try:
-        combined_code = process_repository(
-            repo_path,
-            output_dir=os.path.join(os.getcwd(), "combined_output"),
-            skip_dirs=SKIP_DIRS,
-            max_chars=512000,
-            chars_per_token=4
-        )
+        with open_repository_source(raw_path) as repo_path:
+            combined_code = process_repository(
+                repo_path,
+                output_dir=os.path.join(os.getcwd(), "combined_output"),
+                skip_dirs=SKIP_DIRS,
+                max_chars=512000,
+                chars_per_token=4
+            )
     except Exception as e:
         messagebox.showerror("Error", f"Failed to process repository: {e}")
         return
@@ -224,6 +214,17 @@ def send_to_api():
 # for 'anthropic' in the model selection.
 # ------------------------------------------------------------------------
 
+@contextmanager
+def open_repository_source(source):
+    if source.startswith(("http://", "https://")):
+        with tempfile.TemporaryDirectory(prefix="repo-code-changer-") as staging:
+            yield download_github_repo(source, staging)
+    elif os.path.isdir(source):
+        yield source
+    else:
+        raise ValueError(f"Invalid repository path or URL: {source}")
+
+
 def download_github_repo(repo_url: str, extraction_dir: str, max_retries=3) -> str:
     """
     Downloads a GitHub repository as a ZIP file from the specified URL and extracts it.
@@ -244,22 +245,13 @@ def download_github_repo(repo_url: str, extraction_dir: str, max_retries=3) -> s
             break
 
     if not zip_content:
-        raise Exception(f"[ERROR] Failed to download repository from {repo_url} "
-                        f"(tried branches {branches_to_try}).")
-
-    if not os.path.exists(extraction_dir):
-        os.makedirs(extraction_dir)
+        raise RuntimeError(f"Failed to download repository from {repo_url} "
+                           f"(tried branches {branches_to_try}).")
 
     with zipfile.ZipFile(io.BytesIO(zip_content)) as z:
-        if not z.namelist():
-            raise Exception("[ERROR] Zip archive is empty or invalid.")
-        print("[DEBUG] Zip file contents:", z.namelist())
+        extracted_name = repository_archive_root(z.infolist())
         z.extractall(extraction_dir)
-        extracted_name = z.namelist()[0].split('/')[0]
-        repo_path = os.path.join(extraction_dir, extracted_name)
-
-    print(f"[DEBUG] Repository extracted to: {repo_path}")
-    return repo_path
+    return os.path.join(extraction_dir, extracted_name)
 
 def fetch_zip(url, max_retries=3, timeout=30):
     """
@@ -719,38 +711,23 @@ def do_download_and_combine():
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
 
-    extracted_dir = os.path.join(output_dir, "extracted")
-
-    if raw_input.startswith("http://") or raw_input.startswith("https://"):
-        try:
-            repo_path = download_github_repo(raw_input, extracted_dir)
-        except Exception as e:
-            messagebox.showerror("Download Error", f"Failed to download and extract the repository:\n{e}")
-            return
-    else:
-        if os.path.exists(raw_input):
-            repo_path = raw_input
-        else:
-            messagebox.showerror("Path Error", f"The provided path does not exist:\n{raw_input}")
-            return
-
-    plugin_name, plugin_version = get_plugin_info(repo_path)
-
     max_tokens = 128000
     chars_per_token = 4
     max_chars = max_tokens * chars_per_token
 
     try:
-        final_output = process_repository(
-            repo_path,
-            output_dir,
-            SKIP_DIRS,
-            max_chars,
-            chars_per_token,
-            plugin_name=plugin_name,
-            plugin_version=plugin_version
-        )
-    except (OSError, ValueError, RuntimeError) as error:
+        with open_repository_source(raw_input) as repo_path:
+            plugin_name, plugin_version = get_plugin_info(repo_path)
+            final_output = process_repository(
+                repo_path,
+                output_dir,
+                SKIP_DIRS,
+                max_chars,
+                chars_per_token,
+                plugin_name=plugin_name,
+                plugin_version=plugin_version
+            )
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         messagebox.showerror("Combine Error", f"Code could not be combined:\n{error}")
         return
 

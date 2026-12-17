@@ -1,6 +1,8 @@
 """Offline regression tests; no GUI, model clients or network imports."""
 
 import ast
+from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
@@ -10,9 +12,10 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from repo_safety import contains_credentials, prompt_files, resolve_repo_file
+from repo_safety import contains_credentials, prompt_files, repository_archive_root, resolve_repo_file
 
 
 def production_functions():
@@ -22,7 +25,8 @@ def production_functions():
     namespace = {
         'os': os, 'json': json, 're': re, 'messagebox': Mock(),
         'prompt_files': prompt_files, 'resolve_repo_file': resolve_repo_file,
-        'contains_credentials': contains_credentials,
+        'contains_credentials': contains_credentials, 'repository_archive_root': repository_archive_root,
+        'contextmanager': contextmanager, 'tempfile': tempfile, 'io': io, 'zipfile': zipfile,
     }
     exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), 'exec'), namespace)
     namespace['load_custom_instructions'] = lambda: 'Test instructions.'
@@ -43,6 +47,24 @@ class RepositorySafetyTests(unittest.TestCase):
 
     def patch(self, path, old='old line', code='new line'):
         return {'file': path, 'action': 'replace', 'lineCode': old, 'code': code}
+
+    def test_archive_source_is_available_only_for_the_bundle_operation(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('repo-main/src/plugin.php', 'repo source')
+        self.functions['fetch_zip'] = Mock(return_value=buffer.getvalue())
+        with self.functions['open_repository_source']('https://github.com/example/repo') as path:
+            source = Path(path) / 'src' / 'plugin.php'
+            self.assertEqual(source.read_text(encoding='utf-8'), 'repo source')
+        self.assertFalse(source.exists())
+
+    def test_archive_root_requires_one_directory_and_files(self):
+        with self.assertRaisesRegex(ValueError, 'one nonempty root'):
+            repository_archive_root([
+                zipfile.ZipInfo('first/file.txt'), zipfile.ZipInfo('second/file.txt')
+            ])
+        with self.assertRaisesRegex(ValueError, 'one nonempty root'):
+            repository_archive_root([zipfile.ZipInfo('empty/')])
 
     def apply(self, changes):
         return self.functions['apply_all_changes'](str(self.repo), json.dumps(changes))
